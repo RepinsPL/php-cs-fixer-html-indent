@@ -51,16 +51,22 @@ final class HtmlContextReindentFixer extends AbstractFixer
 			$registryEntry = IndentRegistry::shift(spl_object_id($tokens));
 
 			if ($registryEntry !== null) {
-				[$baseIndent, $codeIndent, $closingDepth] = $registryEntry;
+				$baseIndent = $registryEntry['base'];
+				$codeIndent = $baseIndent === null ? null : $registryEntry['code'];
+				$closingDepth = $registryEntry['depth'];
+				$leadIndent = $registryEntry['lead'];
 			} else {
-				// Fallback: detect from T_INLINE_HTML (for cases without dedent)
+				// Fallback: detect from T_INLINE_HTML (for cases without dedent).
+				// Without a recorded entry the block's original indent is unknown, which
+				// null stands for — as opposed to '', a block that started at column 0.
 				$baseIndent = $this->detectBaseIndent($tokens, $index);
 				$codeIndent = null;
 				$closingDepth = 0;
+				$leadIndent = null;
 			}
 
 			if ($baseIndent === null) {
-				$this->fixSpuriousIndentAfterOpenTag($tokens, $index);
+				$this->fixSpuriousIndentAfterOpenTag($tokens, $index, $leadIndent);
 				continue;
 			}
 
@@ -88,11 +94,17 @@ final class HtmlContextReindentFixer extends AbstractFixer
 	 * dedented to column 0, statement_indentation records an empty "previous line
 	 * indent" there; the statement scope it opens for the following inline HTML
 	 * stretches past this block's open tag and prefixes the first-statement lines
-	 * with the HTML-context indent. That prefix never comes from real code at the
-	 * top level, so it is stripped; blocks nested in an unclosed brace or
-	 * alternative-syntax scope may be indented legitimately and are left alone.
+	 * with the HTML-context indent.
+	 *
+	 * Dedent leaves such a block alone, so the repair is to put its first line back
+	 * where it was: $leadIndent, the indent recorded before any fixer ran, and
+	 * whatever sits in front of it is the leaked prefix. Stripping to column 0
+	 * instead would be wrong for a block nested in a scope that is still open, where
+	 * the original indent isn't empty. With no recorded entry (reindent used without
+	 * dedent) the original is unknown, and only a top-level block — whose statements
+	 * belong at column 0 — can be repaired at all.
 	 */
-	private function fixSpuriousIndentAfterOpenTag(Tokens $tokens, int $openIndex): void
+	private function fixSpuriousIndentAfterOpenTag(Tokens $tokens, int $openIndex, ?string $leadIndent): void
 	{
 		if (!IndentRegistry::hasPendingDedented(spl_object_id($tokens))) {
 			return;
@@ -105,20 +117,31 @@ final class HtmlContextReindentFixer extends AbstractFixer
 
 		$content = $tokens[$wsIndex]->getContent();
 		$lastNewline = strrpos($content, "\n");
-		$spurious = $lastNewline === false ? $content : substr($content, $lastNewline + 1);
+		$current = $lastNewline === false ? $content : substr($content, $lastNewline + 1);
 
-		if (!preg_match('/^(\t+| +)$/', $spurious)) {
+		if (!preg_match('/^(\t+| +)$/', $current)) {
 			return;
 		}
 
-		if (!$this->isTopLevel($tokens, $openIndex)) {
+		if ($leadIndent === null) {
+			if (!$this->isTopLevel($tokens, $openIndex)) {
+				return;
+			}
+
+			$leadIndent = '';
+		}
+
+		if ($current === $leadIndent || !str_ends_with($current, $leadIndent)) {
 			return;
 		}
 
-		if ($lastNewline === false) {
+		$spurious = substr($current, 0, strlen($current) - strlen($leadIndent));
+		$keep = ($lastNewline === false ? '' : substr($content, 0, $lastNewline + 1)) . $leadIndent;
+
+		if ($keep === '') {
 			$tokens->clearAt($wsIndex);
 		} else {
-			$tokens[$wsIndex] = new Token([T_WHITESPACE, substr($content, 0, $lastNewline + 1)]);
+			$tokens[$wsIndex] = new Token([T_WHITESPACE, $keep]);
 		}
 
 		// Continuation lines of the first statement received the same prefix.
@@ -183,10 +206,10 @@ final class HtmlContextReindentFixer extends AbstractFixer
 	 * to the whole block. When the block sits inside an outer control structure split
 	 * across an HTML island, every line is shifted right by this amount; it must be
 	 * stripped before re-applying codeIndent so sibling statements line up with the
-	 * first one. The first statement is excluded on purpose: statement_indentation
-	 * leaves it at column 0 (the indenting newline lives in the T_OPEN_TAG token),
-	 * regardless of how many lines that first statement spans, so the scan starts
-	 * past $firstStatementEnd (see firstStatementEndIndex()).
+	 * first one. The first statement is excluded on purpose: it sits in a statement
+	 * scope of its own, whose shift reindentBlock() measures separately via
+	 * detectLeadIndent(), regardless of how many lines that first statement spans, so
+	 * the scan starts past $firstStatementEnd (see firstStatementEndIndex()).
 	 */
 	private function detectFormatterBaseIndent(Tokens $tokens, int $firstStatementEnd, int $closeIndex): string
 	{
@@ -194,12 +217,18 @@ final class HtmlContextReindentFixer extends AbstractFixer
 
 		// Starts past the entire first statement, not just its first token: that
 		// statement is handled separately in reindentBlock() and, per the docblock
-		// above, statement_indentation leaves all of it at column 0 regardless of
-		// real brace depth — even a multi-line one (e.g. a call with an array
+		// above, statement_indentation usually leaves all of it at column 0 regardless
+		// of real brace depth — even a multi-line one (e.g. a call with an array
 		// argument). Including its later lines here would pull $min down to ''
 		// whenever the block sits inside control structures still open from
 		// outside it, hiding the real depth this method exists to detect.
-		for ($i = $firstStatementEnd + 1; $i < $closeIndex; ++$i) {
+		//
+		// Stops one token short of the close tag for the same reason: that last
+		// whitespace token holds no statement line, reindentBlock() aligns it with
+		// baseIndent on its own, and the formatter does sometimes leave it at column 0
+		// (e.g. when the preceding block has no body), which would again pull $min
+		// down to '' and leave the real shift in place.
+		for ($i = $firstStatementEnd + 1; $i < $closeIndex - 1; ++$i) {
 			if (!$tokens[$i]->isGivenKind(T_WHITESPACE)) {
 				continue;
 			}
@@ -330,16 +359,38 @@ final class HtmlContextReindentFixer extends AbstractFixer
 		// the first one. When the block sits inside an outer control structure split
 		// across an HTML island, those lines are shifted right by this amount; strip
 		// it before adding codeIndent so sibling statements line up with the first.
-		// The first statement itself (see firstStatementEndIndex()) is never shifted
-		// this way, however many lines it spans, so it must not have this stripped —
-		// it gets codeIndent added on top of its own relative-zero indent instead.
+		// The first statement (see firstStatementEndIndex()) lives in a statement scope
+		// of its own and carries a shift of its own, so it is measured separately:
+		// normally none at all (statement_indentation leaves it at relative zero,
+		// however many lines it spans), but a shift leaked in by an earlier dedented
+		// block moves that statement too, and shows up on its very first line.
+		//
+		// That first line is the only reliable measure: the continuation lines of a
+		// multi-line first statement carry legitimate relative indent on top of the
+		// shift (e.g. a fluent chain, where every one of them is deeper), so a minimum
+		// taken over them would strip a level the code is entitled to.
 		$firstStatementEnd = $this->firstStatementEndIndex($tokens, $openIndex, $closeIndex);
 		$formatterBase = $this->detectFormatterBaseIndent($tokens, $firstStatementEnd, $closeIndex);
-		$firstStatementPattern = '/\n(?!\n)/';
+		$firstStatementBase = $this->detectLeadIndent($tokens, $openIndex);
+		$firstStatementPattern = '/\n' . preg_quote($firstStatementBase, '/') . '(?!\n)/';
 		$laterStatementsPattern = '/\n' . preg_quote($formatterBase, '/') . '(?!\n)/';
 
 		// Handle first token after T_OPEN_TAG — may have been cleared by dedent
 		$firstIndex = $openIndex + 1;
+
+		if ($firstIndex === $closeIndex) {
+			// Block with no body at all, an open tag and a close tag on consecutive
+			// lines: dedent cleared its only whitespace token and the runner dropped
+			// it, so the close tag now follows T_OPEN_TAG directly and there is
+			// nothing left to pattern match. Put the indent the close tag needs back
+			// by hand.
+			if ($baseIndent !== '') {
+				$tokens->insertAt($firstIndex, new Token([T_WHITESPACE, $baseIndent]));
+			}
+
+			return;
+		}
+
 		if ($firstIndex < $closeIndex) {
 			$firstContent = $tokens[$firstIndex]->getContent();
 			if ($firstContent === '') {
@@ -351,9 +402,9 @@ final class HtmlContextReindentFixer extends AbstractFixer
 				$closeIndex++;
 				$firstStatementEnd++;
 			} else {
-				// Regular whitespace token. Its last line is the lead-in for the
-				// first statement, which — per the docblock above — statement_indentation
-				// leaves at column 0 rather than at real brace depth; it always needs
+				// Regular whitespace token. Its last line is the lead-in for the first
+				// statement, which — per the comment above — statement_indentation puts at
+				// $firstStatementBase rather than at real brace depth; it always needs
 				// codeIndent, so it's replaced outright rather than detected via
 				// $laterStatementsPattern (which reflects lines 2+, not this one).
 				$lastNewline = strrpos($firstContent, "\n");

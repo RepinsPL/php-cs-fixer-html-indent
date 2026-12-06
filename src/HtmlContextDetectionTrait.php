@@ -74,6 +74,30 @@ trait HtmlContextDetectionTrait
 	}
 
 	/**
+	 * Indentation of the line the block's first token sits on: the last line of the
+	 * whitespace token right after T_OPEN_TAG, or '' when that token is not
+	 * whitespace or carries mixed indentation.
+	 *
+	 * Dedent records this before touching anything, so reindent knows what indent a
+	 * block had originally. Reindent reads it again on the formatted tokens, where it
+	 * says whether statement_indentation left the block's first statement at column 0
+	 * (its usual behaviour) or shifted the whole block right.
+	 */
+	private function detectLeadIndent(Tokens $tokens, int $index): string
+	{
+		$firstIndex = $index + 1;
+		if ($firstIndex >= $tokens->count() || !$tokens[$firstIndex]->isGivenKind(T_WHITESPACE)) {
+			return '';
+		}
+
+		$content = $tokens[$firstIndex]->getContent();
+		$lastNewline = strrpos($content, "\n");
+		$lead = $lastNewline === false ? $content : substr($content, $lastNewline + 1);
+
+		return preg_match('/^(\t+| +)$/', $lead) ? $lead : '';
+	}
+
+	/**
 	 * Finds the T_CLOSE_TAG that closes the PHP block starting at $startIndex,
 	 * provided the block stays within the scope the open tag was already in.
 	 *

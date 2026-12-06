@@ -50,23 +50,34 @@ final class HtmlContextDedentFixer extends AbstractFixer
 				continue;
 			}
 
+			// Recorded for every block, before anything is touched: reindent needs the
+			// original indent of blocks this fixer leaves alone too, to tell a shift
+			// leaked in by an earlier dedented block from legitimate indentation.
+			$leadIndent = $this->detectLeadIndent($tokens, $index);
 			$baseIndent = $this->detectBaseIndent($tokens, $index);
 
 			if ($baseIndent === null) {
-				IndentRegistry::push(spl_object_id($tokens), null);
+				IndentRegistry::push(spl_object_id($tokens), null, null, 0, $leadIndent);
 				continue;
 			}
 
 			$closeIndex = $this->findBlockClose($tokens, $index);
 			if ($closeIndex === null) {
-				IndentRegistry::push(spl_object_id($tokens), null);
+				IndentRegistry::push(spl_object_id($tokens), null, null, 0, $leadIndent);
 				continue;
 			}
 
 			$codeIndent = $this->detectCodeIndent($tokens, $index) ?? $baseIndent;
 			$closingDepth = $this->braceDepthBeforeClose($tokens, $index, $closeIndex);
 
-			IndentRegistry::push(spl_object_id($tokens), $baseIndent, $codeIndent, $closingDepth);
+			IndentRegistry::push(
+				spl_object_id($tokens),
+				$baseIndent,
+				$codeIndent,
+				$closingDepth,
+				$leadIndent,
+				$closingDepth === 0,
+			);
 
 			if ($closingDepth !== 0) {
 				// Braces opened inside this block (e.g. an `if`/`foreach` wrapping

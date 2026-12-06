@@ -105,7 +105,7 @@ Both tab-based and space-based indentation are supported. The base indentation s
 
 ## Known limitations
 
-- **Contamination inside an unclosed outer scope.** When an earlier block is dedented to column 0, `statement_indentation` can leak a spurious indent into a later, unprotected block (one with no HTML base indent). This is repaired automatically when the later block sits at the top level, but not when it sits inside a still-open brace or alternative-syntax scope (e.g. an unclosed `if`/`foreach`), where added indentation could be legitimate and can't be safely stripped.
+- **Reindent alone cannot repair contamination below the top level.** When an earlier block is dedented to column 0, `statement_indentation` can leak a spurious indent into a later, unprotected block (one with no HTML base indent). The repair relies on the original indentation that `RepinsPL/html_context_dedent` records for every block, so it needs both rules enabled — as they are meant to be. With `RepinsPL/html_context_reindent` enabled on its own there is nothing to restore from, and only a block at the top level — whose statements belong at column 0 — can be repaired.
 
 ## Contributing
 
