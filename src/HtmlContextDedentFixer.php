@@ -50,20 +50,22 @@ final class HtmlContextDedentFixer extends AbstractFixer
 				continue;
 			}
 
-			// Recorded for every block, before anything is touched: reindent needs the
-			// original indent of blocks this fixer leaves alone too, to tell a shift
-			// leaked in by an earlier dedented block from legitimate indentation.
-			$leadIndent = $this->detectLeadIndent($tokens, $index);
+			// Taken before anything in this block is touched: whenever this fixer
+			// leaves a block alone, reindent still has to be able to put it back,
+			// because dedenting an earlier block makes statement_indentation
+			// re-indent this one as well. Blocks are visited in reverse, so this
+			// block is still exactly as the file had it.
+			$lineIndents = $this->blockLineIndents($tokens, $index);
 			$baseIndent = $this->detectBaseIndent($tokens, $index);
 
 			if ($baseIndent === null) {
-				IndentRegistry::push(spl_object_id($tokens), null, null, 0, $leadIndent);
+				IndentRegistry::push(spl_object_id($tokens), null, null, 0, $lineIndents);
 				continue;
 			}
 
 			$closeIndex = $this->findBlockClose($tokens, $index);
 			if ($closeIndex === null) {
-				IndentRegistry::push(spl_object_id($tokens), null, null, 0, $leadIndent);
+				IndentRegistry::push(spl_object_id($tokens), null, null, 0, $lineIndents);
 				continue;
 			}
 
@@ -75,13 +77,13 @@ final class HtmlContextDedentFixer extends AbstractFixer
 				$baseIndent,
 				$codeIndent,
 				$closingDepth,
-				$leadIndent,
+				$closingDepth === 0 ? [] : $lineIndents,
 				$closingDepth === 0,
 			);
 
 			if ($closingDepth !== 0) {
 				// Braces opened inside this block (e.g. an `if`/`foreach` wrapping
-				// HTML) aren't closed by the time we reach this close tag — their
+				// HTML) aren't closed by the time we reach this close tag: their
 				// matching closing braces live in a later, unprotected island.
 				// Dedenting here would shift statement_indentation's view of that
 				// still-open scope for everything downstream, and reindentBlock has

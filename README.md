@@ -6,7 +6,7 @@ Custom fixers for [PHP-CS-Fixer](https://github.com/PHP-CS-Fixer/PHP-CS-Fixer) t
 
 PHP-CS-Fixer formats PHP blocks without considering the surrounding HTML context. In mixed files (e.g. Blade templates) this breaks the indentation:
 
-**Before running php-cs-fixer** — correct indentation within the HTML context:
+**Before running php-cs-fixer**: correct indentation within the HTML context:
 ```html
 <div>
 	<main>
@@ -23,7 +23,7 @@ PHP-CS-Fixer formats PHP blocks without considering the surrounding HTML context
 </div>
 ```
 
-**After running php-cs-fixer** — HTML context indentation is lost:
+**After running php-cs-fixer**: HTML context indentation is lost:
 ```html
 <div>
 	<main>
@@ -40,7 +40,7 @@ foreach ($users as $user) {
 </div>
 ```
 
-**With this library** — php-cs-fixer formats the PHP while the HTML indentation is preserved:
+**With this library**: php-cs-fixer formats the PHP while the HTML indentation is preserved:
 ```html
 <div>
 	<main>
@@ -96,8 +96,8 @@ The library provides two fixers that wrap the entire PHP-CS-Fixer pipeline:
 
 | Fixer | Priority | Role |
 |---|---|---|
-| `RepinsPL/html_context_dedent` | `1000` | **Before** other fixers — strips base HTML indentation from PHP blocks |
-| `RepinsPL/html_context_reindent` | `-1000` | **After** all fixers — restores base HTML indentation |
+| `RepinsPL/html_context_dedent` | `1000` | **Before** other fixers, strips base HTML indentation from PHP blocks |
+| `RepinsPL/html_context_reindent` | `-1000` | **After** all fixers, restores base HTML indentation |
 
 This allows other fixers (e.g. `braces`, `indentation_type`) to work on PHP code without extra indentation and format it correctly. Once formatting is complete, the HTML context indentation is restored.
 
@@ -105,7 +105,7 @@ Both tab-based and space-based indentation are supported. The base indentation s
 
 ## Known limitations
 
-- **Reindent alone cannot repair contamination below the top level.** When an earlier block is dedented to column 0, `statement_indentation` can leak a spurious indent into a later, unprotected block (one with no HTML base indent). The repair relies on the original indentation that `RepinsPL/html_context_dedent` records for every block, so it needs both rules enabled — as they are meant to be. With `RepinsPL/html_context_reindent` enabled on its own there is nothing to restore from, and only a block at the top level — whose statements belong at column 0 — can be repaired.
+- **Reindent alone cannot repair contamination.** When an earlier block is dedented to column 0, `statement_indentation` can leak a spurious indent into a later block that this pair does not format itself (one with no HTML base indent, or with braces still unbalanced at its close tag). The repair puts such a block back line by line from the snapshot that `RepinsPL/html_context_dedent` takes before any fixer runs, so it needs both rules enabled, as they are meant to be. With `RepinsPL/html_context_reindent` enabled on its own there is no snapshot to restore from and the leaked indent survives.
 
 ## Contributing
 

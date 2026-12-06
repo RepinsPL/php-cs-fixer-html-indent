@@ -16,7 +16,7 @@ final class FirstStatementBoundaryTest extends AbstractFixerTestCase
         // statement_indentation leaves that statement at its dedented,
         // relative-zero position, while everything after it is reindented to the
         // real brace depth. firstStatementEndIndex() must therefore agree with
-        // statement_indentation on where the first statement ends — a boundary
+        // statement_indentation on where the first statement ends; a boundary
         // landing too early puts still-relative-zero lines in the "already
         // shifted" region, and the block's later statements gain an extra
         // indentation level. Each input is already correctly indented, so the

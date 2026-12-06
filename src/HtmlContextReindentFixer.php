@@ -53,26 +53,24 @@ final class HtmlContextReindentFixer extends AbstractFixer
 			if ($registryEntry !== null) {
 				$baseIndent = $registryEntry['base'];
 				$codeIndent = $baseIndent === null ? null : $registryEntry['code'];
-				$closingDepth = $registryEntry['depth'];
-				$leadIndent = $registryEntry['lead'];
+				$dedented = $registryEntry['dedented'];
+				$lineIndents = $registryEntry['lines'];
 			} else {
 				// Fallback: detect from T_INLINE_HTML (for cases without dedent).
-				// Without a recorded entry the block's original indent is unknown, which
-				// null stands for — as opposed to '', a block that started at column 0.
+				// Nothing was recorded, so there is no snapshot to restore from.
 				$baseIndent = $this->detectBaseIndent($tokens, $index);
 				$codeIndent = null;
-				$closingDepth = 0;
-				$leadIndent = null;
+				$dedented = $baseIndent !== null;
+				$lineIndents = [];
 			}
 
-			if ($baseIndent === null) {
-				$this->fixSpuriousIndentAfterOpenTag($tokens, $index, $leadIndent);
-				continue;
-			}
-
-			if ($closingDepth !== 0) {
-				// Dedent left this block untouched for the same reason (see
-				// HtmlContextDedentFixer) — nothing to restore here either.
+			if (!$dedented) {
+				// Dedent left this block alone: no HTML base indent, a close tag
+				// outside the scope its open tag lives in, or braces still
+				// unbalanced at that close tag. It has to come out of the run
+				// exactly as it went in, which it does not do by itself once an
+				// earlier block has been dedented.
+				$this->restoreUntouchedBlock($tokens, $index, $lineIndents);
 				continue;
 			}
 
@@ -89,105 +87,118 @@ final class HtmlContextReindentFixer extends AbstractFixer
 	}
 
 	/**
-	 * Removes spurious indentation added to the first statement of an unprotected
-	 * block (one with no HTML base indent). When an earlier block in the file was
-	 * dedented to column 0, statement_indentation records an empty "previous line
-	 * indent" there; the statement scope it opens for the following inline HTML
-	 * stretches past this block's open tag and prefixes the first-statement lines
-	 * with the HTML-context indent.
+	 * Puts a block dedent left alone back at the indentation it had before the run.
 	 *
-	 * Dedent leaves such a block alone, so the repair is to put its first line back
-	 * where it was: $leadIndent, the indent recorded before any fixer ran, and
-	 * whatever sits in front of it is the leaked prefix. Stripping to column 0
-	 * instead would be wrong for a block nested in a scope that is still open, where
-	 * the original indent isn't empty. With no recorded entry (reindent used without
-	 * dedent) the original is unknown, and only a top-level block — whose statements
-	 * belong at column 0 — can be repaired at all.
+	 * Such a block is not formatted by this pair at all, and left to itself it comes
+	 * out of the formatter unchanged. It stops doing so once an earlier block in the
+	 * file has been dedented to column 0: statement_indentation then records an empty
+	 * "previous line indent" and re-indents what follows in the same scope, this
+	 * block included. The shift it applies is not uniform, as one line of a block can
+	 * gain a level while another drops to column 0, so the only thing that reliably
+	 * describes the block is what it looked like beforehand, which dedent recorded
+	 * line by line.
+	 *
+	 * The snapshot is applied only when the line count still matches: another fixer
+	 * may legitimately have added or removed a line inside the block, and undoing
+	 * that is not this fixer's business.
+	 *
+	 * @param list<string> $lineIndents
 	 */
-	private function fixSpuriousIndentAfterOpenTag(Tokens $tokens, int $openIndex, ?string $leadIndent): void
+	private function restoreUntouchedBlock(Tokens $tokens, int $openIndex, array $lineIndents): void
 	{
-		if (!IndentRegistry::hasPendingDedented(spl_object_id($tokens))) {
+		if ($lineIndents === [] || !IndentRegistry::hasPendingDedented(spl_object_id($tokens))) {
 			return;
 		}
 
-		$wsIndex = $openIndex + 1;
-		if ($wsIndex >= $tokens->count() || !$tokens[$wsIndex]->isGivenKind(T_WHITESPACE)) {
+		$current = $this->blockLineIndents($tokens, $openIndex);
+		if ($current === $lineIndents || count($current) !== count($lineIndents)) {
 			return;
 		}
 
-		$content = $tokens[$wsIndex]->getContent();
-		$lastNewline = strrpos($content, "\n");
-		$current = $lastNewline === false ? $content : substr($content, $lastNewline + 1);
+		$position = 0;
+		$firstIndex = $openIndex + 1;
+		$startIndex = $firstIndex;
 
-		if (!preg_match('/^(\t+| +)$/', $current)) {
-			return;
-		}
-
-		if ($leadIndent === null) {
-			if (!$this->isTopLevel($tokens, $openIndex)) {
-				return;
+		if ($firstIndex >= $tokens->count() || !$tokens[$firstIndex]->isGivenKind(T_WHITESPACE)) {
+			// The first token sits right after the open tag's newline, so the
+			// recorded indent of that line has no token of its own to live in.
+			if ($lineIndents[0] !== '') {
+				$tokens->insertAt($firstIndex, new Token([T_WHITESPACE, $lineIndents[0]]));
+				++$startIndex;
 			}
 
-			$leadIndent = '';
+			$position = 1;
 		}
 
-		if ($current === $leadIndent || !str_ends_with($current, $leadIndent)) {
-			return;
-		}
+		$count = $tokens->count();
 
-		$spurious = substr($current, 0, strlen($current) - strlen($leadIndent));
-		$keep = ($lastNewline === false ? '' : substr($content, 0, $lastNewline + 1)) . $leadIndent;
+		for ($i = $startIndex; $i < $count; ++$i) {
+			if ($tokens[$i]->isGivenKind(T_CLOSE_TAG)) {
+				break;
+			}
 
-		if ($keep === '') {
-			$tokens->clearAt($wsIndex);
-		} else {
-			$tokens[$wsIndex] = new Token([T_WHITESPACE, $keep]);
-		}
-
-		// Continuation lines of the first statement received the same prefix.
-		$closeIndex = $this->findBlockClose($tokens, $openIndex) ?? $tokens->count();
-		for ($i = $wsIndex + 1; $i < $closeIndex; ++$i) {
 			if (!$tokens[$i]->isGivenKind(T_WHITESPACE)) {
 				continue;
 			}
 
-			$newContent = str_replace("\n" . $spurious, "\n", $tokens[$i]->getContent());
-			if ($newContent !== $tokens[$i]->getContent()) {
-				$tokens[$i] = new Token([T_WHITESPACE, $newContent]);
+			$content = $tokens[$i]->getContent();
+			$newContent = $this->rewriteLineIndents(
+				$content,
+				$i === $firstIndex && $position === 0,
+				$lineIndents,
+				$position,
+			);
+
+			if ($newContent === $content) {
+				continue;
 			}
+
+			if ($newContent === '') {
+				// A token holding nothing but the lead indent, recorded as empty:
+				// an id-based Token cannot carry an empty string, so drop it.
+				$tokens->clearAt($i);
+
+				continue;
+			}
+
+			$tokens[$i] = new Token([T_WHITESPACE, $newContent]);
 		}
 	}
 
 	/**
-	 * Tells whether the T_OPEN_TAG at $openIndex sits outside any unclosed brace
-	 * or alternative-syntax block, i.e. its statements belong at column 0.
+	 * Rewrites the indentation one whitespace token carries, taking an entry from
+	 * $lineIndents per line it starts and advancing $position. $isLead marks the
+	 * token right after T_OPEN_TAG, whose first line begins at the token's start
+	 * rather than after a newline of its own. Only indentation is touched; spacing
+	 * inside a line belongs to other fixers.
+	 *
+	 * @param list<string> $lineIndents
 	 */
-	private function isTopLevel(Tokens $tokens, int $openIndex): bool
+	private function rewriteLineIndents(string $content, bool $isLead, array $lineIndents, int &$position): string
 	{
-		$depth = 0;
+		$head = '';
 
-		for ($i = 0; $i < $openIndex; ++$i) {
-			$token = $tokens[$i];
-
-			if ($token->equals('{')) {
-				++$depth;
-			} elseif ($token->equals('}')) {
-				--$depth;
-			} elseif ($token->isGivenKind([T_ENDIF, T_ENDFOR, T_ENDFOREACH, T_ENDWHILE, T_ENDSWITCH, T_ENDDECLARE])) {
-				--$depth;
-			} elseif (
-				// T_ELSEIF is absent on purpose: `elseif (...):` continues the block
-				// opened by `if (...):` and shares its `endif`.
-				$token->isGivenKind([T_IF, T_FOR, T_FOREACH, T_WHILE, T_SWITCH, T_DECLARE])
-				&& $this->opensAlternativeSyntaxBlock($tokens, $i)
-			) {
-				++$depth;
-			}
+		if ($isLead) {
+			$newlineIndex = strpos($content, "\n");
+			$head = $lineIndents[$position++];
+			$content = $newlineIndex === false ? '' : substr($content, $newlineIndex);
 		}
 
-		return $depth === 0;
+		// Not an arrow function: those capture by value, so $position would never
+		// advance and every line past the first would take the same entry.
+		return $head . preg_replace_callback(
+			'/\n[ \t]*/',
+			static function () use ($lineIndents, &$position): string {
+				return "\n" . $lineIndents[$position++];
+			},
+			$content,
+		);
 	}
 
+	/**
+	 * Tells whether the token at $index opens an alternative-syntax block, i.e. its
+	 * condition is followed by ':' rather than by a brace.
+	 */
 	private function opensAlternativeSyntaxBlock(Tokens $tokens, int $index): bool
 	{
 		$parenIndex = $tokens->getNextMeaningfulToken($index);
@@ -218,7 +229,7 @@ final class HtmlContextReindentFixer extends AbstractFixer
 		// Starts past the entire first statement, not just its first token: that
 		// statement is handled separately in reindentBlock() and, per the docblock
 		// above, statement_indentation usually leaves all of it at column 0 regardless
-		// of real brace depth — even a multi-line one (e.g. a call with an array
+		// of real brace depth, even a multi-line one (e.g. a call with an array
 		// argument). Including its later lines here would pull $min down to ''
 		// whenever the block sits inside control structures still open from
 		// outside it, hiding the real depth this method exists to detect.
@@ -255,9 +266,8 @@ final class HtmlContextReindentFixer extends AbstractFixer
 	 * argument of a call) isn't mistaken for the end of the statement.
 	 *
 	 * Alternative-syntax blocks (`if (...): ... endif;`) open no brace, so they
-	 * are counted as their own depth level — otherwise the ';' of the first
-	 * statement in their body would end the scan. The token set matches the one
-	 * isTopLevel() walks.
+	 * are counted as their own depth level; otherwise the ';' of the first
+	 * statement in their body would end the scan.
 	 */
 	private function firstStatementEndIndex(Tokens $tokens, int $openIndex, int $closeIndex): int
 	{
@@ -273,7 +283,8 @@ final class HtmlContextReindentFixer extends AbstractFixer
 			} elseif ($token->isGivenKind([T_ENDIF, T_ENDFOR, T_ENDFOREACH, T_ENDWHILE, T_ENDSWITCH, T_ENDDECLARE])) {
 				--$depth;
 			} elseif (
-				// T_ELSEIF is absent on purpose, as in isTopLevel().
+				// T_ELSEIF is absent on purpose: `elseif (...):` continues the block
+				// opened by `if (...):` and shares its `endif`.
 				$token->isGivenKind([T_IF, T_FOR, T_FOREACH, T_WHILE, T_SWITCH, T_DECLARE])
 				&& $this->opensAlternativeSyntaxBlock($tokens, $i)
 			) {
@@ -375,7 +386,7 @@ final class HtmlContextReindentFixer extends AbstractFixer
 		$firstStatementPattern = '/\n' . preg_quote($firstStatementBase, '/') . '(?!\n)/';
 		$laterStatementsPattern = '/\n' . preg_quote($formatterBase, '/') . '(?!\n)/';
 
-		// Handle first token after T_OPEN_TAG — may have been cleared by dedent
+		// Handle first token after T_OPEN_TAG, which dedent may have cleared
 		$firstIndex = $openIndex + 1;
 
 		if ($firstIndex === $closeIndex) {
@@ -394,16 +405,16 @@ final class HtmlContextReindentFixer extends AbstractFixer
 		if ($firstIndex < $closeIndex) {
 			$firstContent = $tokens[$firstIndex]->getContent();
 			if ($firstContent === '') {
-				// Cleared token (from dedent) — replace with code indent
+				// Cleared token (from dedent): replace with code indent
 				$tokens[$firstIndex] = new Token([T_WHITESPACE, $codeIndent]);
 			} elseif (!$tokens[$firstIndex]->isGivenKind(T_WHITESPACE)) {
-				// Non-whitespace token right after T_OPEN_TAG — insert code indent
+				// Non-whitespace token right after T_OPEN_TAG: insert code indent
 				$tokens->insertAt($firstIndex, new Token([T_WHITESPACE, $codeIndent]));
 				$closeIndex++;
 				$firstStatementEnd++;
 			} else {
 				// Regular whitespace token. Its last line is the lead-in for the first
-				// statement, which — per the comment above — statement_indentation puts at
+				// statement, which, per the comment above, statement_indentation puts at
 				// $firstStatementBase rather than at real brace depth; it always needs
 				// codeIndent, so it's replaced outright rather than detected via
 				// $laterStatementsPattern (which reflects lines 2+, not this one).

@@ -14,7 +14,7 @@ final class ContaminatedBlockIdempotencyTest extends AbstractFixerTestCase
     {
         // Dedenting a block to column 0 makes statement_indentation shift every
         // line of a *later* block in the same scope right by the enclosing
-        // scope's indent — the block's first statement included. Reindent used to
+        // scope's indent, the block's first statement included. Reindent used to
         // add codeIndent on top of that shift instead of stripping it first, so
         // each run of the formatter added one more indentation level, without
         // bound. Every input below is already correctly indented (plain

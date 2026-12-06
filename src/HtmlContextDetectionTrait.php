@@ -78,10 +78,9 @@ trait HtmlContextDetectionTrait
 	 * whitespace token right after T_OPEN_TAG, or '' when that token is not
 	 * whitespace or carries mixed indentation.
 	 *
-	 * Dedent records this before touching anything, so reindent knows what indent a
-	 * block had originally. Reindent reads it again on the formatted tokens, where it
-	 * says whether statement_indentation left the block's first statement at column 0
-	 * (its usual behaviour) or shifted the whole block right.
+	 * Reindent reads it on the formatted tokens, where it says whether
+	 * statement_indentation left the block's first statement at column 0 (its usual
+	 * behaviour) or shifted the whole block right.
 	 */
 	private function detectLeadIndent(Tokens $tokens, int $index): string
 	{
@@ -95,6 +94,54 @@ trait HtmlContextDetectionTrait
 		$lead = $lastNewline === false ? $content : substr($content, $lastNewline + 1);
 
 		return preg_match('/^(\t+| +)$/', $lead) ? $lead : '';
+	}
+
+	/**
+	 * Indentation of every line the block at $openIndex owns, in reading order: the
+	 * indent of the line that follows the open tag's newline first, then the indent
+	 * that follows each newline in the block's whitespace tokens, up to its close
+	 * tag. Token boundaries don't matter, only the order, so the list produced
+	 * before the other fixers run lines up with the one produced after them.
+	 *
+	 * Dedent records this for every block it leaves untouched; reindent uses it to
+	 * put such a block back exactly where it was when an earlier dedented block has
+	 * made statement_indentation re-indent it.
+	 *
+	 * @return list<string>
+	 */
+	private function blockLineIndents(Tokens $tokens, int $openIndex): array
+	{
+		$count = $tokens->count();
+		$firstIndex = $openIndex + 1;
+
+		// The open tag ends with the newline, so the indent of the first line lives
+		// at the start of the token after it rather than behind a newline of its own.
+		$leadIndent = '';
+		if ($firstIndex < $count && $tokens[$firstIndex]->isGivenKind(T_WHITESPACE)) {
+			$content = $tokens[$firstIndex]->getContent();
+			$newlineIndex = strpos($content, "\n");
+			$leadIndent = $newlineIndex === false ? $content : substr($content, 0, $newlineIndex);
+		}
+
+		$indents = [$leadIndent];
+
+		for ($i = $firstIndex; $i < $count; ++$i) {
+			if ($tokens[$i]->isGivenKind(T_CLOSE_TAG)) {
+				break;
+			}
+
+			if (!$tokens[$i]->isGivenKind(T_WHITESPACE)) {
+				continue;
+			}
+
+			if (preg_match_all('/\n([ \t]*)/', $tokens[$i]->getContent(), $matches)) {
+				foreach ($matches[1] as $indent) {
+					$indents[] = $indent;
+				}
+			}
+		}
+
+		return $indents;
 	}
 
 	/**
@@ -139,7 +186,7 @@ trait HtmlContextDetectionTrait
 
 	/**
 	 * Counts how many '{' opened between $openIndex (exclusive) and $closeIndex
-	 * (exclusive) are still unmatched by $closeIndex — i.e. how deep inside
+	 * (exclusive) are still unmatched by $closeIndex, i.e. how deep inside
 	 * control structures opened after $openIndex the close tag sits. findBlockClose()
 	 * already guarantees this span never dips below the depth at $openIndex, so a
 	 * plain running count is safe here.

@@ -14,38 +14,41 @@ namespace RepinsPL\PhpCsFixerHtmlIndent;
  * (preventing interference from fixers like statement_indentation) while Reindent
  * can still restore the original indentation.
  *
- * An entry is stored for every multi-line block, protected or not: 'base' is null for
- * a block with no HTML base indent, and 'lead' then still records the indent that
- * block's first line had before any fixer ran, which is what reindent needs to undo a
- * shift leaked into it by an earlier dedented block.
+ * An entry is stored for every multi-line block, whether or not dedent moved it.
+ * 'dedented' says which it was. For a block dedent left alone, 'lines' carries the
+ * indentation of every line it owned before any fixer ran, which is what reindent
+ * needs to undo a shift leaked into it by an earlier dedented block.
  */
 final class IndentRegistry
 {
 	/**
-	 * @var array<int, list<array{base: null|string, code: string, depth: int, lead: string, dedented: bool}>>
+	 * @var array<int, list<array{base: null|string, code: string, depth: int, lines: list<string>, dedented: bool}>>
 	 *      Keyed by spl_object_id of Tokens
 	 */
 	private static array $pendingIndents = [];
 
+	/**
+	 * @param list<string> $lineIndents
+	 */
 	public static function push(
 		int $tokensId,
 		?string $baseIndent,
 		?string $codeIndent = null,
 		int $closingDepth = 0,
-		string $leadIndent = '',
+		array $lineIndents = [],
 		bool $dedented = false,
 	): void {
 		self::$pendingIndents[$tokensId][] = [
 			'base' => $baseIndent,
 			'code' => $codeIndent ?? $baseIndent ?? '',
 			'depth' => $closingDepth,
-			'lead' => $leadIndent,
+			'lines' => $lineIndents,
 			'dedented' => $dedented,
 		];
 	}
 
 	/**
-	 * @return null|array{base: null|string, code: string, depth: int, lead: string, dedented: bool}
+	 * @return null|array{base: null|string, code: string, depth: int, lines: list<string>, dedented: bool}
 	 */
 	public static function shift(int $tokensId): ?array
 	{
